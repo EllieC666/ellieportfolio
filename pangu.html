@@ -1,0 +1,36 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>盘古开天地 · Ellie</title>
+<style>body{margin:8vh auto;background:#88d3ff;font:17px/1.75 system-ui;color:#201d30;max-width:610px;padding:15px}main{border:4px solid;box-shadow:6px 6px;background:#fff9e6;padding:6%}h1{font-size:26px;margin:0}h2{font-size:20px}b{color:#b22e10}progress,input{width:100%;accent-color:#f34022}button,input::file-selector-button,#save{background:#ffcb32;box-shadow:3px 3px;border:2px solid;padding:10px;font:bold 16px system-ui;color:inherit;cursor:pointer;margin:4px 8px 8px 0}li{margin:10px 0}hr{margin-top:28px}</style>
+<main><b>WORLD 1-3</b><h1>盘古开天地</h1><progress max="94371468" value="0"></progress><p role="status">正在准备课程…</p><button hidden onclick="location.reload()">重新加载</button>　<a href="./">返回作品集</a></main>
+<script>
+const parts=[["course-0.bin",16777216],["course-1.bin",16777216],["course-2.bin",16777216],["course-3.bin",16777216],["course-4.bin",16777216],["course-5.bin",10485388]],bar=document.querySelector('progress'),msg=document.querySelector('p')
+async function start(){
+ if(location.protocol==='file:'){msg.textContent='请通过部署后的作品集网址打开课程。';return}
+ const output=[]
+ let next=0
+ async function worker(){
+  while(next<parts.length){
+   const i=next++, [name,size]=parts[i]
+   const res=await fetch(name)
+   if(!res.ok)throw Error(name)
+   const reader=res.body.getReader(), data=[]
+   let n=0
+   while(true){
+    const {done,value}=await reader.read()
+    if(done)break
+    data.push(value)
+    n+=value.length
+    bar.value+=value.length
+    msg.textContent='正在加载课程 '+Math.floor(bar.position*100)+'%'
+   }
+   if(n!==size)throw Error(name)
+   output[i]=new Blob(data)
+  }
+ }
+ await Promise.all([worker(),worker(),worker()])
+ msg.textContent='正在打开绘本…'
+ const html=await new Response(new Blob(output).stream().pipeThrough(new DecompressionStream('gzip'))).blob()
+ if(html.size!==137303940)throw Error('size')
+ location.replace(URL.createObjectURL(new Blob([html],{type:'text/html;charset=utf-8'})))
+}
+start().catch(()=>{bar.remove();const msg=document.createElement('p');msg.textContent='课程加载失败，请使用新版 Chrome 或 Edge 并检查网络后重试。';document.querySelector('p').replaceWith(msg);document.querySelector('button').hidden=false})
+</script></html>
