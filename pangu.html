@@ -30,7 +30,88 @@ async function start(){
  msg.textContent='正在打开绘本…'
  const html=await new Response(new Blob(output).stream().pipeThrough(new DecompressionStream('gzip'))).blob()
  if(html.size!==137303940)throw Error('size')
- location.replace(URL.createObjectURL(new Blob([html],{type:'text/html;charset=utf-8'})))
+ // The six uploaded files form one gzip stream. Each chapter is a JSON string
+ // in this specific export. Prepare them off the UI thread once per visit.
+ function compile(){
+  const ranges={reading:[17404750,42621233],review:[42621292,63472648],board:[63472706,91060006],report:[91060065,101659928],photo:[101659986,137303915]}
+  function asset(match,type,encoded){
+   const bytes=Uint8Array.fromBase64?Uint8Array.fromBase64(encoded):Uint8Array.from(atob(encoded),c=>c.charCodeAt(0))
+   return URL.createObjectURL(new Blob([bytes],{type}))
+  }
+  self.onmessage=async({data})=>{
+   try{
+    for(const [id,range] of Object.entries(ranges)){
+     let source=JSON.parse(await data.slice(...range).text())
+     // Keep large constant dictionaries out of iframe source and copy them
+     // per visit so a lesson can update its own working data safely.
+     const resources={}
+     const keys={reading:['VOICE','IMGS'],review:['audio','model'],board:['directorVoice','directorArt','directorLibrary','directorFox','MIC_SVG'],photo:['recorded']}
+     for(const key of keys[id]||[]){
+      const marker='const '+key+'='
+      const begin=source.indexOf(marker)+marker.length
+      if(begin<marker.length)continue
+      let end=source.indexOf('\n',begin)
+      if(key==='directorFox')end=source.indexOf(';<',begin)
+      if(source[end-1]===';')end--
+      try{resources[key]=JSON.parse(source.slice(begin,end))}catch{continue}
+      source=source.slice(0,begin)+'parent.copyLessonData("'+id+'","'+key+'")'+source.slice(end)
+     }
+     // Keep the original audio strings where the lesson decodes them directly.
+     source=source.replace(/data:(image\/(?:png|webp|jpeg)|font\/woff2|video\/mp4);base64,([A-Za-z0-9+/=]+)/g,asset)
+     if(id==='photo'){
+      source=source.replace(/data:(audio\/mpeg);base64,([A-Za-z0-9+/=]+)/g,asset)
+      source=source.replace(/Uint8Array\.from\(atob\('([A-Za-z0-9+/=]+)'\),c=>c.charCodeAt\(0\)\)/,(_,encoded)=>{
+       const bytes=Uint8Array.fromBase64?Uint8Array.fromBase64(encoded):Uint8Array.from(atob(encoded),c=>c.charCodeAt(0))
+       postMessage({weights:bytes},[bytes.buffer])
+       return 'parent.lessonWeights.slice()'
+      })
+     }
+     // The original course includes lightweight art for devices without GPU acceleration.
+     if(id==='review')source=source.replace('try{startIsland(THREE)}','try{if(!parent.lightweightArt)startIsland(THREE)}')
+     if(id==='board')source=source.replace('fox3=mountFox(directorFox)','if(!parent.lightweightArt)fox3=mountFox(directorFox)')
+     postMessage({id,source,resources})
+    }
+   }catch(e){postMessage({error:String(e)})}
+  }
+ }
+ const compiler=new Worker(URL.createObjectURL(new Blob(['('+compile+')()'],{type:'text/javascript'})))
+ const chapters=new Map()
+ function chapter(id){
+  if(!chapters.has(id)){
+   let resolve
+   const promise=new Promise(done=>resolve=done)
+   chapters.set(id,{promise,resolve})
+  }
+  return chapters.get(id)
+ }
+ const fallback=()=>location.replace(URL.createObjectURL(new Blob([html],{type:'text/html;charset=utf-8'})))
+ compiler.onerror=fallback
+ compiler.onmessage=({data})=>{
+  if(data.error)return fallback()
+  if(data.weights)window.lessonWeights=data.weights
+  else {chapter(data.id).resources=data.resources;chapter(data.id).resolve(data.source)}
+ }
+ const home=(await html.slice(0,17404700).text()).replace(
+  "next.srcdoc=JSON.parse(document.getElementById('part-'+id).textContent)",
+  `next.srcdoc=await window.prepareLesson(id)
+  if(key!==session)return false`
+ ).replace('function enterLesson(id,start=id){','async function enterLesson(id,start=id){')
+ .replace("const ctx={alpha:true,antialias:true,powerPreference:'low-power'}",
+          "const ctx={alpha:true,antialias:true,powerPreference:'low-power',failIfMajorPerformanceCaveat:true}")
+ .replace('if(!gl)throw Error("WebGL unavailable")',`
+  const debug=gl?.getExtension('WEBGL_debug_renderer_info')
+  const rendererName=debug?gl.getParameter(debug.UNMASKED_RENDERER_WEBGL):''
+  window.lightweightArt=!gl||/swiftshader|llvmpipe|software rasterizer|microsoft basic render/i.test(rendererName)
+  if(window.lightweightArt)throw Error('Lightweight graphics')
+ `)
+ document.open()
+ window.copyLessonData=(id,key)=>structuredClone(chapter(id).resources[key])
+ window.prepareLesson=id=>chapter(id).promise
+ window.courseWorker=compiler
+ compiler.postMessage(html)
+ document.write(home+'<\/body><\/html>')
+ document.close()
+
 }
 start().catch(()=>{bar.remove();const msg=document.createElement('p');msg.textContent='课程加载失败，请使用新版 Chrome 或 Edge 并检查网络后重试。';document.querySelector('p').replaceWith(msg);document.querySelector('button').hidden=false})
 </script></html>
