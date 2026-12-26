@@ -1,117 +1,494 @@
-<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>盘古开天地 · Ellie</title>
-<style>body{margin:8vh auto;background:#88d3ff;font:17px/1.75 system-ui;color:#201d30;max-width:610px;padding:15px}main{border:4px solid;box-shadow:6px 6px;background:#fff9e6;padding:6%}h1{font-size:26px;margin:0}h2{font-size:20px}b{color:#b22e10}progress,input{width:100%;accent-color:#f34022}button,input::file-selector-button,#save{background:#ffcb32;box-shadow:3px 3px;border:2px solid;padding:10px;font:bold 16px system-ui;color:inherit;cursor:pointer;margin:4px 8px 8px 0}li{margin:10px 0}hr{margin-top:28px}</style>
-<main><b>WORLD 1-3</b><h1>盘古开天地</h1><progress max="94371468" value="0"></progress><p role="status">正在准备课程…</p><button hidden onclick="location.reload()">重新加载</button>　<a href="./">返回作品集</a></main>
-<script>
-const parts=[["course-0.bin",16777216],["course-1.bin",16777216],["course-2.bin",16777216],["course-3.bin",16777216],["course-4.bin",16777216],["course-5.bin",10485388]],bar=document.querySelector('progress'),msg=document.querySelector('p')
-async function start(){
- if(location.protocol==='file:'){msg.textContent='请通过部署后的作品集网址打开课程。';return}
- const output=[]
- let next=0
- async function worker(){
-  while(next<parts.length){
-   const i=next++, [name,size]=parts[i]
-   const res=await fetch(name)
-   if(!res.ok)throw Error(name)
-   const reader=res.body.getReader(), data=[]
-   let n=0
-   while(true){
-    const {done,value}=await reader.read()
-    if(done)break
-    data.push(value)
-    n+=value.length
-    bar.value+=value.length
-    msg.textContent='正在加载课程 '+Math.floor(bar.position*100)+'%'
-   }
-   if(n!==size)throw Error(name)
-   output[i]=new Blob(data)
-  }
- }
- await Promise.all([worker(),worker(),worker()])
- msg.textContent='正在打开绘本…'
- const html=await new Response(new Blob(output).stream().pipeThrough(new DecompressionStream('gzip'))).blob()
- if(html.size!==137303940)throw Error('size')
- // The six uploaded files form one gzip stream. Each chapter is a JSON string
- // in this specific export. Prepare them off the UI thread once per visit.
- function compile(){
-  const ranges={reading:[17404750,42621233],review:[42621292,63472648],board:[63472706,91060006],report:[91060065,101659928],photo:[101659986,137303915]}
-  function asset(match,type,encoded){
-   const bytes=Uint8Array.fromBase64?Uint8Array.fromBase64(encoded):Uint8Array.from(atob(encoded),c=>c.charCodeAt(0))
-   return URL.createObjectURL(new Blob([bytes],{type}))
-  }
-  self.onmessage=async({data})=>{
-   try{
-    for(const [id,range] of Object.entries(ranges)){
-     let source=JSON.parse(await data.slice(...range).text())
-     // Keep large constant dictionaries out of iframe source and copy them
-     // per visit so a lesson can update its own working data safely.
-     const resources={}
-     const keys={reading:['VOICE','IMGS'],review:['audio','model'],board:['directorVoice','directorArt','directorLibrary','directorFox','MIC_SVG'],photo:['recorded']}
-     for(const key of keys[id]||[]){
-      const marker='const '+key+'='
-      const begin=source.indexOf(marker)+marker.length
-      if(begin<marker.length)continue
-      let end=source.indexOf('\n',begin)
-      if(key==='directorFox')end=source.indexOf(';<',begin)
-      if(source[end-1]===';')end--
-      try{resources[key]=JSON.parse(source.slice(begin,end))}catch{continue}
-      source=source.slice(0,begin)+'parent.copyLessonData("'+id+'","'+key+'")'+source.slice(end)
-     }
-     // Keep the original audio strings where the lesson decodes them directly.
-     source=source.replace(/data:(image\/(?:png|webp|jpeg)|font\/woff2|video\/mp4);base64,([A-Za-z0-9+/=]+)/g,asset)
-     if(id==='photo'){
-      source=source.replace(/data:(audio\/mpeg);base64,([A-Za-z0-9+/=]+)/g,asset)
-      source=source.replace(/Uint8Array\.from\(atob\('([A-Za-z0-9+/=]+)'\),c=>c.charCodeAt\(0\)\)/,(_,encoded)=>{
-       const bytes=Uint8Array.fromBase64?Uint8Array.fromBase64(encoded):Uint8Array.from(atob(encoded),c=>c.charCodeAt(0))
-       postMessage({weights:bytes},[bytes.buffer])
-       return 'parent.lessonWeights.slice()'
-      })
-     }
-     // The original course includes lightweight art for devices without GPU acceleration.
-     if(id==='review')source=source.replace('try{startIsland(THREE)}','try{if(!parent.lightweightArt)startIsland(THREE)}')
-     if(id==='board')source=source.replace('fox3=mountFox(directorFox)','if(!parent.lightweightArt)fox3=mountFox(directorFox)')
-     postMessage({id,source,resources})
-    }
-   }catch(e){postMessage({error:String(e)})}
-  }
- }
- const compiler=new Worker(URL.createObjectURL(new Blob(['('+compile+')()'],{type:'text/javascript'})))
- const chapters=new Map()
- function chapter(id){
-  if(!chapters.has(id)){
-   let resolve
-   const promise=new Promise(done=>resolve=done)
-   chapters.set(id,{promise,resolve})
-  }
-  return chapters.get(id)
- }
- const fallback=()=>location.replace(URL.createObjectURL(new Blob([html],{type:'text/html;charset=utf-8'})))
- compiler.onerror=fallback
- compiler.onmessage=({data})=>{
-  if(data.error)return fallback()
-  if(data.weights)window.lessonWeights=data.weights
-  else {chapter(data.id).resources=data.resources;chapter(data.id).resolve(data.source)}
- }
- const home=(await html.slice(0,17404700).text()).replace(
-  "next.srcdoc=JSON.parse(document.getElementById('part-'+id).textContent)",
-  `next.srcdoc=await window.prepareLesson(id)
-  if(key!==session)return false`
- ).replace('function enterLesson(id,start=id){','async function enterLesson(id,start=id){')
- .replace("const ctx={alpha:true,antialias:true,powerPreference:'low-power'}",
-          "const ctx={alpha:true,antialias:true,powerPreference:'low-power',failIfMajorPerformanceCaveat:true}")
- .replace('if(!gl)throw Error("WebGL unavailable")',`
-  const debug=gl?.getExtension('WEBGL_debug_renderer_info')
-  const rendererName=debug?gl.getParameter(debug.UNMASKED_RENDERER_WEBGL):''
-  window.lightweightArt=!gl||/swiftshader|llvmpipe|software rasterizer|microsoft basic render/i.test(rendererName)
-  if(window.lightweightArt)throw Error('Lightweight graphics')
- `)
- document.open()
- window.copyLessonData=(id,key)=>structuredClone(chapter(id).resources[key])
- window.prepareLesson=id=>chapter(id).promise
- window.courseWorker=compiler
- compiler.postMessage(html)
- document.write(home+'<\/body><\/html>')
- document.close()
-
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>第1课 · 盘古开天地</title>
+<link rel="icon" href="data:,">
+<style>@font-face{font-family:Doodle;src:url('lesson/menu.woff2') format('woff2');font-display:swap}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
+html,body{height:100%;width:100%;overflow:hidden;margin:0}
+body{background:#acf0ff;font-family:Doodle,"PingFang SC","Microsoft YaHei",sans-serif;color:#603118;user-select:none;-webkit-user-select:none}
+#home{position:fixed;inset:0;display:grid;place-items:center;background:url('lesson/menu1.webp') center/cover no-repeat;overflow:hidden;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+#stage{position:absolute;width:1440px;height:900px;transform:scale(var(--k,0));transform-origin:50% 50%}
+button{appearance:none;font:inherit;border:0;padding:0;background:none;color:inherit;cursor:pointer;outline-offset:8px}
+button:focus-visible{outline:5px solid white}
+header{position:absolute;left:42px;top:0;height:250px;display:flex;align-items:flex-end}
+/* The capsule ends at the center of the independent fox layer. */
+h1{margin:0 0 27px;display:flex;align-items:center;gap:15px;white-space:nowrap;padding:0 94px 0 26px;height:100px;border-radius:50px;font-size:52px;line-height:1;font-weight:400;letter-spacing:1px;color:#58301d;text-shadow:0 2px 0 #fff,0 -1px 1px #6a3814;background:linear-gradient(#fffcf0,#fff8e5 53%,#fae7ca);box-shadow:0 11px 20px #24719936,0 3px 5px #26799c19,inset 0 5px 6px #fffffff7,inset 0 -5px 9px #db996847}
+#lessonNo{background:linear-gradient(#ffdc59,#ffc837);box-shadow:inset 1px 3px 5px #fff9bf,inset 0 -3px 6px #db851546,0 4px 6px #bc8c4b38;padding:10px 17px 12px;border-radius:40px;font-size:35px;text-shadow:0 1px #ffeca0;letter-spacing:0}
+#fox{position:absolute;right:0;bottom:0;width:208px;height:240px;transform:translate(50%,32px);border-radius:46%;z-index:1}
+#fox:before{content:"";position:absolute;left:53%;top:71%;width:27%;height:11%;background:radial-gradient(ellipse,#93633759,transparent 69%);pointer-events:none}
+nav{display:grid;grid-template-columns:repeat(4,1fr);gap:32px;position:absolute;top:329px;left:44px;right:44px;height:353px}
+nav button:nth-child(odd){top:-6px}
+nav button:nth-child(even){top:22px}
+nav button{position:relative;border-radius:69px;isolation:isolate;box-shadow:0 8px 0 var(--base),0 22px 24px -3px #1385a449,0 11px 6px -4px #2167832c,inset 3px 6px 9px #fff9,inset -3px -5px 8px var(--underside);background:linear-gradient(168deg,var(--top),var(--middle) 56%,var(--bottom));transition:transform .22s ease;--bottom:#57cbff;--top:#a4ecff;--middle:#70cffd;--base:#45b1e0;--underside:#489de941}
+nav button:nth-child(2){--top:#bbffca;--middle:#84eba7;--bottom:#74de92;--base:#5cc584;--underside:#55a35352}
+nav button:nth-child(3){--top:#ffe78b;--middle:#ffca55;--bottom:#ffb539;--base:#efa329;--underside:#ef8d3f55}
+nav button:nth-child(4){--top:#efd8ff;--middle:#d6a8fa;--bottom:#c898f4;--base:#b285e1;--underside:#af79d756}
+nav button span{position:absolute;display:grid;place-items:center;inset:auto 6px 4px;height:113px;padding-bottom:3px;border-radius:57px;line-height:1;font-size:53px;white-space:nowrap;color:#51260f;text-shadow:0 2px 0 #fffcf1,0 -1px 1px #7e3e20;background:linear-gradient(#fffdf2,#fff7e7 55%,#ffedd5);box-shadow:inset 0 4px 7px white,inset 0 -5px 10px #dfa96f52,0 4px 7px #6a442933;z-index:2}
+nav i{width:324px;height:324px;position:absolute;left:50%;top:-66px;transform:translate(-6px,0) scale(.95);margin-left:-162px;pointer-events:none;z-index:1;background:url('lesson/menu2.webp') no-repeat 0 0 / 200% 200%;filter:drop-shadow(0 8px 7px #54462842);transform-origin:center 83%}
+nav button:nth-child(2) i{background-position:100% 0;top:-53px;transform:translateX(6px) scale(.94)}
+nav button:nth-child(3) i{background-position:0 100%;top:-48px}
+nav button:nth-child(4) i{background-position:100% 100%;top:-57px;transform:scale(.94)}
+@media (hover:hover){nav button:enabled:hover{transform:translateY(-7px)}}
+nav button:active,nav button.pushed{transform:translateY(5px) scale(.964);transition-duration:.07s}
+@media (prefers-reduced-motion: reduce){nav button{transition:none}}
+#home button:disabled{pointer-events:none;cursor:default}
+#home [data-chapter]:disabled{filter:grayscale(.88);opacity:.64}
+#storyHand{display:none}
+.first-visit nav button:first-child{z-index:3}
+.first-visit #storyHand{
+ display:block;position:absolute;z-index:4;left:47%;top:39%;width:123px;height:auto;
+ transform-origin:41% 4%;pointer-events:none;filter:drop-shadow(1px 6px 5px #63310040);
+ animation:storyTap 1.9s ease-in-out infinite;transform:rotate(-39deg)
 }
-start().catch(()=>{bar.remove();const msg=document.createElement('p');msg.textContent='课程加载失败，请使用新版 Chrome 或 Edge 并检查网络后重试。';document.querySelector('p').replaceWith(msg);document.querySelector('button').hidden=false})
-</script></html>
+@keyframes storyTap{
+ 0%,55%,100%{transform:translate(12px,16px) rotate(-39deg)}
+ 16%,38%{transform:rotate(-39deg) scale(.91)}
+ 26%{transform:translate(7px,9px) rotate(-39deg)}
+}
+@media(prefers-reduced-motion:reduce){.first-visit #storyHand{animation:none}}
+/* Keep the sky and the meadow in frame without stretching the clouds on wide phones. */
+@media(min-aspect-ratio:8/5){
+ #home{background-position:center top}
+ #home:before{content:"";position:absolute;inset:0;pointer-events:none;background:url('lesson/menu1.webp') center bottom/cover no-repeat;-webkit-mask-image:linear-gradient(transparent 40%,black 64%);mask-image:linear-gradient(transparent 40%,black 64%)}
+}
+#photo{position:absolute;right:max(3.2vw,env(safe-area-inset-right));bottom:max(4.6vh,env(safe-area-inset-bottom));display:flex;align-items:center;justify-content:flex-end;line-height:1;--unit:min(1vw,1.6vh);padding:0 calc(1.8 * var(--unit)) 0 calc(6.65 * var(--unit));font-size:calc(2.55 * var(--unit));white-space:nowrap;color:#643515;-webkit-text-fill-color:#643515;letter-spacing:.02em;height:calc(5.9 * var(--unit));border-radius:100px;background:linear-gradient(#fffef9,#fff4d9);box-shadow:inset 0 3px 5px white,inset 0 -3px 6px #edbd717d,0 4px 0 #f0b048,0 9px 14px #717c293c}
+#photo:active,#photo.pushed{transform:translateY(3px) scale(.97)}
+#photo::before{content:"";position:absolute;inset:-9px -4px -9px calc(-2 * var(--unit))}
+#photo img{position:absolute;bottom:2%;width:calc(7.6 * var(--unit));height:auto;left:calc(-1.8 * var(--unit));filter:drop-shadow(1px 4px 3px #a5602142);transform:rotate(-9deg)}
+</style>
+</head>
+<body>
+<main id="home" data-lesson="1" class="first-visit">
+  <div id="stage">
+    <header>
+      <h1><span id="lessonNo">第1课</span><span id="lessonName">盘古开天地</span></h1>
+      <button id="fox" type="button" aria-label="和涂鸦狐打招呼" disabled><img alt="" src="lesson/fox.webp" style="position:absolute;left:-6%;top:-12%;width:112%;height:116%"></button>
+    </header>
+    <nav aria-label="课程环节">
+      <button type="button" data-chapter="reading"><i></i><span>字的故事</span><img id="storyHand" src="lesson/menu4.webp" alt="" draggable="false"></button>
+      <button type="button" data-chapter="review" disabled><i></i><span>汉字回顾</span></button>
+      <button type="button" data-chapter="board" disabled><i></i><span>趣用汉字</span></button>
+      <button type="button" data-chapter="report" disabled><i></i><span>我的成果秀</span></button>
+    </nav>
+  </div>
+  <button type="button" id="photo" data-chapter="photo"><img src="lesson/menu5.webp" alt=""><span>拍照识字</span></button>
+  <audio id="storyHint" src="lesson/hint.mp3" preload="auto" playsinline></audio>
+</main>
+<script>// Parent-frame audio and local results match the four existing lesson scenes.
+;(() => {
+'use strict'
+const finished = new Set()
+const titles = { reading:'字的故事', review:'汉字回顾', board:'趣用汉字', report:'我的成果秀', photo:'拍照识字' }
+const results={cards:{},voices:[],work:null}
+// Let a teacher preview a first visit without reading or resetting any learner's work.
+const firstPreview=new URLSearchParams(location.search).get('preview')==='first'
+let storeDB,dirty=false,writes=Promise.resolve()
+const hydrated=new Promise(resolve=>{
+ if(firstPreview){resolve();return}
+ const req=indexedDB.open('doodle-local-lesson-1',1)
+ req.onupgradeneeded=()=>req.result.createObjectStore('items')
+ req.onerror=req.onblocked=()=>{dirty=true;resolve()}
+ req.onsuccess=()=>{
+  storeDB=req.result
+  // Only a browser reload resets this lesson. Internal frame changes keep the work.
+  const nav=performance.getEntriesByType?.('navigation')?.[0]
+  const resetOnReload=nav?nav.type==='reload':performance.navigation?.type===1
+  const tx=storeDB.transaction('items','readwrite')
+  const items=tx.objectStore('items')
+  const marker=items.get('@report-reset')
+  let read
+  marker.onsuccess=()=>{
+   if(resetOnReload||marker.result!==2){
+    items.clear()
+    items.put(2,'@report-reset')
+   }else read=items.getAll()
+  }
+  tx.oncomplete=()=>{
+   for(const item of read?.result||[])if(item?.kind)updateLocal(item)
+   
+   resolve()
+  }
+  tx.onabort=()=>{dirty=true;storeDB=null;resolve()}
+ }
+}).catch(()=>{dirty=true})
+function updateLocal(item){
+ if(item.kind==='voice')results.voices.push(item)
+ if(item.kind==='card')results.cards[item.z]=item
+ if(item.kind==='review')results.review=item; if(item.kind==='work')results.work=item
+ 
+}
+function saveResult(item){
+ writes=writes.then(async()=>{
+  await hydrated
+  updateLocal(item)
+  if(!storeDB)return
+  await new Promise((ok,fail)=>{
+   const t=storeDB.transaction('items','readwrite')
+   t.objectStore('items').put(item,item.kind==='voice'?'v'+item.id:item.kind==='review'?'review':item.z||'work')
+   t.oncomplete=ok;t.onabort=fail
+  })
+ }).catch(()=>{dirty=true;})
+ return writes
+}
+function captureVoice(samples,text,title,run,slot){
+ let bytes=samples.reduce((n,x)=>n+x.byteLength,0)
+ if(!bytes)return
+ let wav=new Uint8Array(bytes+44),dv=new DataView(wav.buffer)
+ for(const [i,s] of [[0,'RIFF'],[8,'WAVEfmt '],[36,'data']])wav.set(new TextEncoder().encode(s),i)
+ for(const [i,n] of [[4,36+bytes],[16,16],[24,16000],[28,32000],[40,bytes]])dv.setUint32(i,n,true)
+ for(const [i,n] of [[20,1],[22,1],[32,2],[34,16]])dv.setUint16(i,n,true)
+ let offset=44
+ for(const x of samples){wav.set(new Uint8Array(x.buffer,x.byteOffset,x.byteLength),offset);offset+=x.byteLength}
+ let raw=''
+ for(let i=0;i<wav.length;i+=16384)raw+=String.fromCharCode(...wav.subarray(i,i+16384))
+ return saveResult({kind:'voice',slot,id:Date.now()+'-'+Math.random(),run,text,title,url:'data:audio/wav;base64,'+btoa(raw),duration:bytes/32000})
+}
+async function showData(){
+ await hydrated;await writes
+ return {cards:['天','地'].map(z=>results.cards[z]).filter(Boolean),work:results.work,voices:results.voices,review:results.review||null,dirty}
+}
+async function clearResults(){
+ await hydrated;await writes
+ if(storeDB)await new Promise((ok,fail)=>{let t=storeDB.transaction('items','readwrite');t.objectStore('items').clear();t.objectStore('items').put(2,'@report-reset');t.oncomplete=ok;t.onabort=fail})
+ results.cards={};results.voices=[];results.work=null;results.review=null;finished.clear()
+}
+function viewResults(){advance('report')}
+
+let session=0,frame,mode='home',entry=null
+const sequence={reading:'review',review:'board'}
+// First entry is remembered per lesson, separately from the refreshable report.
+const menu=document.getElementById('home')
+const startKey='doodlefox:story-started:'+menu.dataset.lesson
+let storyStarted=false
+function openMenuChoices(remember=true){
+ if(storyStarted)return
+ storyStarted=true
+ if(remember&&!firstPreview)try{localStorage.setItem(startKey,'1')}catch{}
+ menu.classList.remove('first-visit')
+ for(const button of menu.querySelectorAll('[data-chapter],#fox'))button.disabled=false
+}
+try{if(!firstPreview&&localStorage.getItem(startKey)==='1')openMenuChoices(false)}catch{}
+window.addEventListener('storage',event=>{
+ if(!firstPreview&&event.key===startKey&&event.newValue==='1')openMenuChoices(false)
+})
+// Recognize learners who used this lesson before the introduction was added.
+window.lessonEntryReady=hydrated.then(()=>{
+ if(Object.keys(results.cards).length||results.work||results.voices.some(v=>v.url)||
+    results.review?.answers?.length||results.review?.complete)openMenuChoices()
+})
+// Own the audio device in the top frame. Safari can suspend a child frame
+// created after the title or the movie, even if the child allows autoplay.
+let lessonAudio=null,titleNode=null
+function wakeLesson(){
+ if(!lessonAudio||lessonAudio.state==='closed')return
+ if(lessonAudio.state!=='running')lessonAudio.resume().catch(()=>{})
+}
+function unlockLesson(){
+ if(!lessonAudio||lessonAudio.state==='closed'){
+  const Context=window.AudioContext||window.webkitAudioContext
+  if(!Context)return
+  lessonAudio=new Context()
+  const audio=lessonAudio
+  audio.addEventListener('statechange',()=>{
+   if(audio===lessonAudio&&!document.hidden&&audio.state==='interrupted')wakeLesson()
+  })
+ }
+ wakeLesson()
+ const n=lessonAudio.createBufferSource()
+ n.buffer=lessonAudio.createBuffer(1,64,lessonAudio.sampleRate)
+ n.connect(lessonAudio.destination);n.start()
+}
+window.lessonContext=()=>lessonAudio
+window.lessonMicrophone=constraints=>navigator.mediaDevices.getUserMedia(constraints)
+for(const event of ['touchend','click','pageshow'])addEventListener(event,wakeLesson,true)
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)wakeLesson()})
+function endLessonAudio(){
+ const ctx=lessonAudio
+ lessonAudio=null
+ if(ctx&&ctx.state!=='closed')ctx.close().catch(()=>{})
+}
+// Capture in the document owning both the microphone and audio context.
+// Send raw 16 kHz PCM over HTTPS, avoiding WebKit MP4/AAC re-decoding.
+if(/Apple/.test(navigator.vendor)){
+ window.recordTabletLine=async function(stream,signal,button){
+  fetch('/prepare-audio',{method:'POST',headers:{'X-Lesson':'1'}}).catch(()=>{})
+  const ac=lessonAudio
+  const source=ac.createMediaStreamSource(stream)
+  const processor=ac.createScriptProcessor(2048,1,1)
+  const frames=[]
+  let check,start=performance.now(),last=start,voiced=0,peak=0,offset=0,count=0
+  let finish
+  const ready=new Promise(resolve=>{finish=resolve})
+  const manual=()=>{if(performance.now()-start>450)finish()}
+  const indicator=button.ownerDocument.createElement('span')
+  indicator.style.cssText='display:none;position:absolute;inset:0;background:#fffcf1;border:7px solid #ffbf40;border-radius:50%;align-items:center;justify-content:center;color:#169d92;font:900 60px/1 sans-serif;pointer-events:none'
+  indicator.textContent='•••'
+  button.append(indicator)
+  button.addEventListener('click',manual)
+  signal.addEventListener('abort',finish,{once:true})
+  function release(){
+   clearInterval(check);processor.onaudioprocess=null
+   source.disconnect();processor.disconnect()
+   stream.getTracks().forEach(t=>t.stop())
+   wakeLesson()
+  }
+  try{
+   processor.onaudioprocess=e=>{
+    const input=e.inputBuffer.getChannelData(0),step=e.inputBuffer.sampleRate/16000
+    const block=[]
+    let sum=0
+    for(;offset<input.length;offset+=step){
+     const x=input[Math.floor(offset)]
+     sum+=x*x;block.push(Math.round(32767*Math.min(1,Math.max(-1,x))))
+    }
+    offset-=input.length;frames.push(new Int16Array(block));count+=block.length
+    const rms=Math.sqrt(sum/block.length)
+    peak=Math.max(peak,rms)
+    button.style.setProperty('--level',Math.min(2.4,.16+rms*38))
+    if(rms>Math.max(.006,Math.min(.035,peak*.08))){last=performance.now();voiced++}
+    if(count>=15*16000)finish()
+   }
+   source.connect(processor);processor.connect(ac.destination)
+   check=setInterval(()=>{
+    wakeLesson()
+    const now=performance.now()
+    if(signal.aborted||now-start>12500||(voiced>=3&&now-last>1150)||(!voiced&&now-start>8500))finish()
+   },75)
+   await ready
+   release()
+   if(signal.aborted)return
+   if(!count||peak<.0005)return {text:''}
+   indicator.style.display='flex'
+   indicator.animate([{opacity:.55},{opacity:1}],{duration:480,direction:'alternate',iterations:Infinity})
+   const pcm=new Int16Array(count)
+   let pos=0
+   for(const block of frames){pcm.set(block,pos);pos+=block.length}
+   const gain=Math.min(6,.16/peak)
+   if(gain>1)for(let i=0;i<pcm.length;i++)pcm[i]=Math.min(32767,Math.max(-32767,Math.round(pcm[i]*gain)))
+   const r=await fetch('/recognize',{method:'POST',headers:{'X-Lesson':'1','Content-Type':'application/octet-stream'},body:pcm.buffer,signal})
+   if(!r.ok)throw Error('recognition')
+   const {text}=await r.json()
+   return {text,pcm:[pcm]}
+  }finally{
+   release();signal.removeEventListener('abort',finish);button.removeEventListener('click',manual)
+   indicator.remove();button.style.removeProperty('--level')
+  }
+ }
+}
+
+const room=document.createElement('section')
+room.id='course-room'
+room.hidden=true
+room.setAttribute('role','dialog')
+room.setAttribute('aria-modal','true')
+room.innerHTML=`
+<style>
+#course-room[hidden],#course-room [hidden]{display:none!important}
+#course-room{display:block;position:fixed;inset:0;z-index:2147483600;isolation:isolate;background:#fff6e6;overflow:hidden}
+#course-room iframe,#course-room .curtain{position:absolute;inset:0;border:0;width:100%;height:100%;background:#fffaed}
+#course-room .curtain{display:flex;align-items:center;justify-content:center;gap:12px}
+#course-room .curtain i{width:clamp(13px,2vmin,22px);aspect-ratio:1;border-radius:50%;background:#ffbc44;animation:navBob .84s ease-in-out infinite alternate}
+#course-room .curtain i:nth-child(2){animation-delay:.18s;background:#67d0b4}
+#course-room .curtain i:nth-child(3){animation-delay:.36s;background:#fb8b73}
+@keyframes navBob{40%{translate:0 -10px}}
+</style>
+<div class="curtain" role="status" aria-label="正在打开"><i></i><i></i><i></i></div>`
+document.body.append(room)
+const cover=room.querySelector('.curtain')
+let lastFocus=null, notified=false, pendingExit=0
+const send=(name,id)=>window.dispatchEvent(new CustomEvent(name,{
+  detail:{id,completed:finished.has(id),done:Array.from(finished)}
+}))
+function leave(switching=false){
+ if(mode==="home")return
+ const id=mode
+ clearTimeout(pendingExit)
+ ++session
+ if(id==='photo'){
+  const camera=frame?.contentDocument?.querySelector('video')?.srcObject
+  camera?.getTracks().forEach(track=>track.stop())
+ }
+ frame?.remove();frame=null
+ mode='home'
+ if(!switching){
+  entry=null
+  endLessonAudio()
+  room.hidden=true
+  send('lessonreturn',id)
+  if(lastFocus?.isConnected)lastFocus.focus({preventScroll:true})
+ }
+}
+function advance(id){
+ // Use the already unlocked audio context and keep the menu asleep between scenes.
+ const start=entry
+ leave(true)
+ enterLesson(id,start)
+}
+async function enterLesson(id,start=id){
+ if(mode!=='home'||!Object.hasOwn(titles,id))return false
+ // The camera is a standalone tool. Using it never counts as starting a lesson.
+ if(!storyStarted&&id!=='reading'&&id!=='photo')return false
+ const key=++session
+ notified=false
+ mode=id;entry=start
+ if(room.hidden)lastFocus=document.activeElement
+ // A whole lesson occupies one history entry. Back always returns to the menu.
+ const state={lessonChapter:id,lessonStart:start}
+ if(history.state?.lessonChapter)history.replaceState(state,'')
+ else history.pushState(state,'')
+ room.setAttribute('aria-label',titles[id])
+ cover.hidden=false;room.hidden=false;send('lessonenter',id)
+ if(id!=='photo')try{unlockLesson()}catch{}
+ const next=frame=document.createElement('iframe')
+ next.title=titles[id]
+ next.allow=id==='photo' ? "camera 'self'; microphone 'none'; autoplay" : "autoplay; microphone; camera 'none'"
+ next.onload=async()=>{
+  if(key!==session)return
+  if(id==='reading'&&next.contentDocument?.getElementById('stage'))openMenuChoices()
+  next.contentDocument.addEventListener('keydown',onEscape)
+  if(id==='reading')next.contentDocument.addEventListener('load',event=>{
+   if(event.target.matches?.('iframe.szf'))event.target.contentDocument?.addEventListener('keydown',onEscape)
+  },true)
+  if(id==='report')await next.contentWindow.reportReady
+  if(key!==session)return
+  cover.hidden=true
+  if(id==='review')next.contentDocument.addEventListener('reviewcomplete',()=>lessonComplete(next.contentWindow),{once:true})
+ }
+ cover.innerHTML='<i></i><i></i><i></i><span style="position:absolute;top:57%;font-size:18px">正在打开'+titles[id]+'…</span>'
+ try{
+  const source=await window.prepareLesson(id)
+  if(key!==session)return false
+  next.srcdoc=source
+ }catch{
+  if(key!==session)return false
+  cover.innerHTML='<span>加载失败，请检查网络</span><button style="color:#12668a;text-decoration:underline">返回菜单</button>'
+  cover.querySelector('button').onclick=returnToMenu
+  return false
+ }
+ room.prepend(next)
+ next.focus({preventScroll:true})
+
+ return true
+}
+async function lessonComplete(source){
+ if(!frame||frame.contentWindow!==source||notified)return
+ notified=true
+ const key=session,id=mode
+ await writes
+ if(key!==session)return
+ finished.add(id)
+ send('lessoncomplete',id)
+ if(id==='board'){viewResults();return}
+ function continueLesson(){
+  if(key!==session)return
+  // Let a child finish flipping through the bag if it was opened as the story ended.
+  if(id==='reading'&&frame.contentDocument?.getElementById('album')){
+   pendingExit=setTimeout(continueLesson,350)
+   return
+  }
+  if(entry==='reading'&&sequence[id])advance(sequence[id])
+  else returnToMenu()
+ }
+ pendingExit=setTimeout(continueLesson,id==='reading'?600:450)
+}
+function returnToMenu(){
+ if(history.state?.lessonChapter)history.back()
+ else leave()
+}
+function onEscape(e){
+ if(e.key==='Escape'&&frame&&!e.defaultPrevented&&!e.target.ownerDocument?.querySelector('dialog[open]'))returnToMenu()
+}
+window.addEventListener('popstate',({state})=>{
+ if(!state?.lessonChapter)leave()
+ else if(!frame)enterLesson(state.lessonChapter,state.lessonStart)
+})
+window.addEventListener('keydown',onEscape)
+window.addEventListener('pagehide',()=>leave())
+Object.assign(window,{enterLesson,lessonComplete,saveResult,showData,clearResults,captureVoice,viewResults,returnToMenu,leave,enter:enterLesson})
+})()
+</script>
+<script>;(()=>{
+const home=document.getElementById('home'),stage=document.getElementById('stage')
+function fit(){
+  const style=getComputedStyle(home)
+  const w=home.clientWidth-parseFloat(style.paddingLeft)-parseFloat(style.paddingRight)
+  const h=home.clientHeight-parseFloat(style.paddingTop)-parseFloat(style.paddingBottom)
+  const k=Math.min(w/1440,h/900)
+  stage.style.setProperty('--k',k)
+  const extra=Math.min(100,Math.max(0,(h/k-900)*.38))
+  stage.querySelector('header').style.top=18-extra*.67+'px'
+  stage.querySelector('nav').style.top=329+extra*.3+'px'
+}
+new ResizeObserver(fit).observe(home)
+fit()
+const fox=document.getElementById('fox')
+fox.onclick=()=>window.foxReact?.()
+const hint=document.getElementById('storyHint')
+let said=false
+function sayHint(){
+ if(said||home.inert||document.hidden||!hint.paused||!home.classList.contains('first-visit'))return
+ // Safari may require a gesture before it allows audible playback.
+ hint.play().catch(()=>{})
+}
+function stopHint(){
+ hint.pause()
+ hint.currentTime=0
+}
+hint.addEventListener('playing',()=>{said=true},{once:true})
+window.lessonEntryReady.then(sayHint)
+home.addEventListener('click',event=>{
+ if(!event.target.closest('[data-chapter="reading"]'))sayHint()
+})
+document.addEventListener('visibilitychange',()=>document.hidden?stopHint():sayHint())
+window.addEventListener('pagehide',stopHint)
+window.addEventListener('storage',()=>{if(!home.classList.contains('first-visit'))stopHint()})
+home.querySelectorAll('button[data-chapter]').forEach(b=>b.onclick=()=>{
+ if(b.disabled)return
+ b.classList.add('pushed')
+ setTimeout(()=>b.classList.remove('pushed'),230)
+ window.enterLesson(b.dataset.chapter)
+})
+window.addEventListener('lessonenter',()=>{home.inert=true;stopHint()})
+window.addEventListener('lessonreturn',()=>{home.inert=false;fit();sayHint()})
+})()
+</script>
+<script>;(()=>{
+ const jobs=new Map(),assets=new Map()
+ window.copyLessonData=(id,key)=>structuredClone(assets.get(id)[key])
+ async function get(name,priority){
+  const res=await fetch('lesson/'+name+'.bin',{priority,cache:'force-cache'})
+  if(!res.ok)throw Error(name)
+  return res
+ }
+ window.loadVision=async()=>new Uint8Array(await (await get('vision','high')).arrayBuffer())
+ async function load(id,priority){
+  const response=await get(id,priority)
+  const stream=response.body.pipeThrough(new DecompressionStream('gzip'))
+  const {source,resources}=await new Response(stream).json()
+  assets.set(id,resources)
+  return source
+ }
+ window.prepareLesson=(id,priority='high')=>{
+  if(!jobs.has(id))jobs.set(id,load(id,priority).catch(error=>{jobs.delete(id);throw error}))
+  return jobs.get(id)
+ }
+ window.lightweightArt=true
+ const fox=document.createElement('script')
+ fox.src='lesson/fox.js'
+ fox.fetchPriority='low'
+ window.addEventListener('load',()=>{
+  const loadFox=()=>{
+   if(!document.getElementById('course-room').hidden){
+    window.addEventListener('lessonreturn',loadFox,{once:true})
+   }else document.head.append(fox)
+  }
+  setTimeout(loadFox,4000)
+  if(!navigator.connection?.saveData&&!/2g/.test(navigator.connection?.effectiveType||'')){
+   setTimeout(()=>window.prepareLesson('reading','low').catch(()=>{}),900)
+  }
+ },{once:true})
+})()
+</script></body></html>
