@@ -46,7 +46,7 @@ const groups=[
   },
   {
     "title": "益智小游戏",
-    "summary": "为儿童编程课设计的配套小游戏。10 分钟就能轻松玩一局。",
+    "summary": "编程课配套的小游戏，10 分钟就能轻松玩一局。",
     "items": [
       {
         "name": "拼图",
@@ -81,7 +81,7 @@ const groups=[
       {
         "name": "互动升级版",
         "sprite": "mushroom",
-        "intro": "在绘本版 1.0 的基础上升级了互动玩法。",
+        "intro": "在绘本版 1.0 的基础上升级了玩法。",
         "filename": "第1课-盘古开天地-离线体验.html"
       }
     ]
@@ -112,7 +112,7 @@ const groups=[
           }
         ],
         "intro": "孩子通过线上互动推动剧情，用配套的创作物料动手创作，再把作品带回故事里，形成自己的专属故事集。",
-        "note": "处于demo阶段，主要体验玩法形式。建议用谷歌浏览器+科学上网",
+        "note": "处于demo阶段，主要体验玩法形式。请用科学上网，建议用谷歌浏览器",
         "url": "https://nian-story-classroom.blondecurry2048.chatgpt.site"
       }
     ]
